@@ -1,13 +1,29 @@
 ---
 - name: Oracle 23ai Free Day-2 Health Check
-  hosts: oracle_servers
+  hosts: all
   gather_facts: true
   become: true
+
+  vars:
+    oracle_sid: "FREE"
+    oracle_pdb: "FREEPDB1"
+    oracle_home: "/opt/oracle/product/23ai/dbhomeFree"
+    oracle_service_name: "oracle-free-23ai"
+    oracle_bin_mount: "/u01"
+    oracle_data_mount: "/u02"
+    oracle_fra_mount: "/u03"
+    oracle_disk_warn_pct: 80
+    oracle_env:
+      ORACLE_SID: "{{ oracle_sid }}"
+      ORACLE_HOME: "{{ oracle_home }}"
+      PATH: "{{ oracle_home }}/bin:/usr/local/bin:/bin:/usr/bin"
 
   tasks:
     - name: Verify oracle-free-23ai service is active
       ansible.builtin.systemd:
         name: "{{ oracle_service_name }}"
+        state: started
+      check_mode: true
       register: ora_service_status
 
     - name: Check Oracle Listener status
@@ -17,11 +33,44 @@
       changed_when: false
       register: ora_lsnr_status
 
-    - name: Check OFA mount utilization (/u01, /u02, /u03)
-      ansible.builtin.shell: |
-        df -P /u01 /u02 /u03 | awk 'NR>1 {print $6 ": " $5}'
-      changed_when: false
-      register: ora_disk_usage
+    - name: Resolve OFA mount points (/u01, /u02, /u03) from gathered facts
+      ansible.builtin.set_fact:
+        ora_u01_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', oracle_bin_mount)
+            | sort(attribute='mount')
+            | last
+          }}
+        ora_u02_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', oracle_data_mount)
+            | sort(attribute='mount')
+            | last
+          }}
+        ora_u03_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', oracle_fra_mount)
+            | sort(attribute='mount')
+            | last
+          }}
+
+    - name: Calculate OFA mount utilization percentages
+      ansible.builtin.set_fact:
+        ora_u01_used_pct: "{{ (((ora_u01_mount.size_total - ora_u01_mount.size_available) / ora_u01_mount.size_total) * 100) | round(1) }}"
+        ora_u02_used_pct: "{{ (((ora_u02_mount.size_total - ora_u02_mount.size_available) / ora_u02_mount.size_total) * 100) | round(1) }}"
+        ora_u03_used_pct: "{{ (((ora_u03_mount.size_total - ora_u03_mount.size_available) / ora_u03_mount.size_total) * 100) | round(1) }}"
+
+    - name: Assert OFA volumes are below utilization threshold
+      ansible.builtin.assert:
+        that:
+          - (ora_u01_used_pct | float) < oracle_disk_warn_pct
+          - (ora_u02_used_pct | float) < oracle_disk_warn_pct
+          - (ora_u03_used_pct | float) < oracle_disk_warn_pct
+        fail_msg: "OFA volume exceeded {{ oracle_disk_warn_pct }}% threshold (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%, /u03: {{ ora_u03_used_pct }}%)"
+        success_msg: "OFA volumes within threshold (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%, /u03: {{ ora_u03_used_pct }}%)"
 
     - name: Query CDB instance status, PDB open mode, and FRA usage
       become_user: oracle
@@ -49,6 +98,7 @@
       ansible.builtin.debug:
         msg:
           - "Service ({{ oracle_service_name }}): {{ ora_service_status.status.ActiveState }}"
-          - "OFA Mounts: {{ ora_disk_usage.stdout_lines }}"
+          - "Software ({{ ora_u01_mount.mount }}): {{ ora_u01_used_pct }}% used ({{ (ora_u01_mount.size_available / 1073741824) | round(2) }} GiB free)"
+          - "Data ({{ ora_u02_mount.mount }}): {{ ora_u02_used_pct }}% used ({{ (ora_u02_mount.size_available / 1073741824) | round(2) }} GiB free)"
+          - "FRA ({{ ora_u03_mount.mount }}): {{ ora_u03_used_pct }}% used ({{ (ora_u03_mount.size_available / 1073741824) | round(2) }} GiB free)"
           - "Database State: {{ ora_sql_health.stdout_lines | map('trim') | select | list }}"
-
