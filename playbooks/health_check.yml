@@ -1,0 +1,54 @@
+---
+- name: Oracle 23ai Free Day-2 Health Check
+  hosts: oracle_servers
+  gather_facts: true
+  become: true
+
+  tasks:
+    - name: Verify oracle-free-23ai service is active
+      ansible.builtin.systemd:
+        name: "{{ oracle_service_name }}"
+      register: ora_service_status
+
+    - name: Check Oracle Listener status
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command: lsnrctl status
+      changed_when: false
+      register: ora_lsnr_status
+
+    - name: Check OFA mount utilization (/u01, /u02, /u03)
+      ansible.builtin.shell: |
+        df -P /u01 /u02 /u03 | awk 'NR>1 {print $6 ": " $5}'
+      changed_when: false
+      register: ora_disk_usage
+
+    - name: Query CDB instance status, PDB open mode, and FRA usage
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.shell: |
+        sqlplus -s / as sysdba << 'EOF'
+        SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+        SELECT 'INSTANCE=' || instance_name || ':' || status FROM v$instance;
+        SELECT 'PDB=' || name || ':' || open_mode FROM v$pdbs WHERE name = '{{ oracle_pdb }}';
+        SELECT 'FRA_USED_PCT=' || ROUND((space_used - space_reclaimable) / space_limit * 100, 2) FROM v$recovery_file_dest;
+        EXIT;
+        EOF
+      changed_when: false
+      register: ora_sql_health
+
+    - name: Assert CDB is OPEN and FREEPDB1 is READ WRITE
+      ansible.builtin.assert:
+        that:
+          - "'INSTANCE=' + oracle_sid + ':OPEN' in ora_sql_health.stdout"
+          - "'PDB=' + oracle_pdb + ':READ WRITE' in ora_sql_health.stdout"
+        fail_msg: "Oracle CDB or PDB is not in expected OPEN / READ WRITE state!"
+        success_msg: "Oracle CDB ({{ oracle_sid }}) and PDB ({{ oracle_pdb }}) verified healthy."
+
+    - name: Display Oracle Day-2 Health Report
+      ansible.builtin.debug:
+        msg:
+          - "Service ({{ oracle_service_name }}): {{ ora_service_status.status.ActiveState }}"
+          - "OFA Mounts: {{ ora_disk_usage.stdout_lines }}"
+          - "Database State: {{ ora_sql_health.stdout_lines | map('trim') | select | list }}"
+

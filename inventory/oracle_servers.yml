@@ -1,0 +1,12 @@
+---
+oracle_sid: "FREE"
+oracle_pdb: "FREEPDB1"
+oracle_home: "/opt/oracle/product/23ai/dbhomeFree"
+oracle_service_name: "oracle-free-23ai"
+oracle_fra_mount: "/u03"
+oracle_data_mount: "/u02"
+oracle_env:
+  ORACLE_SID: "{{ oracle_sid }}"
+  ORACLE_HOME: "{{ oracle_home }}"
+  PATH: "{{ oracle_home }}/bin:/usr/local/bin:/bin:/usr/bin"
+
