@@ -62,7 +62,10 @@
           - (ora_u01_used_pct | float) < oracle_disk_warn_pct
           - (ora_u02_used_pct | float) < oracle_disk_warn_pct
           - (ora_u03_used_pct | float) < oracle_disk_warn_pct
-        fail_msg: "OFA volume exceeded {{ oracle_disk_warn_pct }}% threshold (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%, /u03: {{ ora_u03_used_pct }}%)"
+        fail_msg: >-
+          OFA volume exceeded {{ oracle_disk_warn_pct }}% threshold
+          (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%,
+          /u03: {{ ora_u03_used_pct }}%)
         success_msg: "OFA volumes within threshold (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%, /u03: {{ ora_u03_used_pct }}%)"
 
     - name: Query CDB instance status, PDB open mode, and FRA usage
