@@ -1,0 +1,21 @@
+---
+oracle_sid: "FREE"
+oracle_pdb: "FREEPDB1"
+oracle_home: "/opt/oracle/product/23ai/dbhomeFree"
+oracle_service_name: "oracle-free-23ai"
+oracle_bin_mount: "/u01"
+oracle_data_mount: "/u02"
+oracle_fra_mount: "/u03"
+oracle_disk_warn_pct: 80
+
+# Backup & FRA settings
+oracle_backup_min_free_pct: 20
+oracle_backup_retention_days: 7
+
+# Maintenance settings
+oracle_adr_purge_age_mins: 10080  # 7 days (7 * 1440)
+
+oracle_env:
+  ORACLE_SID: "{{ oracle_sid }}"
+  ORACLE_HOME: "{{ oracle_home }}"
+  PATH: "{{ oracle_home }}/bin:/usr/local/bin:/bin:/usr/bin"

@@ -1,0 +1,103 @@
+---
+- name: Oracle 23ai Free Day-2 Maintenance (Stats, UTLRP, and ADR Purge)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars_files:
+    - ../vars/oracle_defaults.yml
+
+  tasks:
+    - name: Verify oracle-free-23ai service is active before maintenance
+      ansible.builtin.systemd:
+        name: "{{ oracle_service_name }}"
+        state: started
+      check_mode: true
+      register: ora_svc_check
+
+    - name: Assert Oracle service is active
+      ansible.builtin.assert:
+        that:
+          - ora_svc_check.status.ActiveState == "active"
+        fail_msg: "{{ oracle_service_name }} is not active; aborting maintenance."
+
+    - name: Gather invalid object count prior to maintenance (PDB)
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+          ALTER SESSION SET CONTAINER = {{ oracle_pdb }};
+          SELECT count(*) FROM dba_objects WHERE status = 'INVALID';
+          EXIT;
+      changed_when: false
+      register: ora_invalid_pre
+
+    - name: Gather optimizer statistics (GATHER AUTO) on PDB
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          SET HEADING OFF FEEDBACK ON
+          ALTER SESSION SET CONTAINER = {{ oracle_pdb }};
+          EXEC DBMS_STATS.GATHER_DATABASE_STATS(options => 'GATHER AUTO');
+          EXIT;
+      register: ora_stats_result
+      changed_when: "'PL/SQL procedure successfully completed' in ora_stats_result.stdout"
+
+    - name: Recompile invalid objects via utlrp.sql if any exist in PDB
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          ALTER SESSION SET CONTAINER = {{ oracle_pdb }};
+          @?/rdbms/admin/utlrp.sql
+          EXIT;
+      when: (ora_invalid_pre.stdout | trim | int) > 0
+      register: ora_utlrp_result
+      changed_when: true
+
+    - name: Purge ADR trace, alert, and incident logs older than retention window
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - adrci
+        stdin: |
+          set home diag/rdbms/{{ oracle_sid | lower }}/{{ oracle_sid }}
+          purge -age {{ oracle_adr_purge_age_mins }} -type TRACE
+          purge -age {{ oracle_adr_purge_age_mins }} -type ALERT
+          purge -age {{ oracle_adr_purge_age_mins }} -type INCIDENT
+          exit
+      register: ora_adrci_result
+      changed_when: false
+
+    - name: Display Oracle Day-2 Maintenance Summary
+      ansible.builtin.debug:
+        msg:
+          - "PDB Maintained: {{ oracle_pdb }}"
+          - "Invalid Objects (Pre-Maintenance): {{ ora_invalid_pre.stdout | trim }}"
+          - "DBMS_STATS: GATHER AUTO completed."
+          - "ADR Purge Window: {{ (oracle_adr_purge_age_mins / 1440) | int }} days"

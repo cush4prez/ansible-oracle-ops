@@ -4,19 +4,8 @@
   gather_facts: true
   become: true
 
-  vars:
-    oracle_sid: "FREE"
-    oracle_pdb: "FREEPDB1"
-    oracle_home: "/opt/oracle/product/23ai/dbhomeFree"
-    oracle_service_name: "oracle-free-23ai"
-    oracle_bin_mount: "/u01"
-    oracle_data_mount: "/u02"
-    oracle_fra_mount: "/u03"
-    oracle_disk_warn_pct: 80
-    oracle_env:
-      ORACLE_SID: "{{ oracle_sid }}"
-      ORACLE_HOME: "{{ oracle_home }}"
-      PATH: "{{ oracle_home }}/bin:/usr/local/bin:/bin:/usr/bin"
+  vars_files:
+    - ../vars/oracle_defaults.yml
 
   tasks:
     - name: Verify oracle-free-23ai service is active
@@ -27,9 +16,13 @@
       register: ora_service_status
 
     - name: Check Oracle Listener status
+      become: true
       become_user: oracle
       environment: "{{ oracle_env }}"
-      ansible.builtin.command: lsnrctl status
+      ansible.builtin.command:
+        argv:
+          - lsnrctl
+          - status
       changed_when: false
       register: ora_lsnr_status
 
@@ -73,16 +66,22 @@
         success_msg: "OFA volumes within threshold (/u01: {{ ora_u01_used_pct }}%, /u02: {{ ora_u02_used_pct }}%, /u03: {{ ora_u03_used_pct }}%)"
 
     - name: Query CDB instance status, PDB open mode, and FRA usage
+      become: true
       become_user: oracle
       environment: "{{ oracle_env }}"
-      ansible.builtin.shell: |
-        sqlplus -s / as sysdba << 'EOF'
-        SET HEADING OFF FEEDBACK OFF PAGESIZE 0
-        SELECT 'INSTANCE=' || instance_name || ':' || status FROM v$instance;
-        SELECT 'PDB=' || name || ':' || open_mode FROM v$pdbs WHERE name = '{{ oracle_pdb }}';
-        SELECT 'FRA_USED_PCT=' || ROUND((space_used - space_reclaimable) / space_limit * 100, 2) FROM v$recovery_file_dest;
-        EXIT;
-        EOF
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+          SELECT 'INSTANCE=' || instance_name || ':' || status FROM v$instance;
+          SELECT 'PDB=' || name || ':' || open_mode FROM v$pdbs WHERE name = '{{ oracle_pdb }}';
+          SELECT 'FRA_USED_PCT=' || ROUND((space_used - space_reclaimable) / space_limit * 100, 2) FROM v$recovery_file_dest;
+          EXIT;
       changed_when: false
       register: ora_sql_health
 

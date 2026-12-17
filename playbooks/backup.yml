@@ -1,0 +1,114 @@
+---
+- name: Oracle 23ai Free Day-2 RMAN Backup and FRA Retention
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars_files:
+    - ../vars/oracle_defaults.yml
+
+  tasks:
+    - name: Verify oracle-free-23ai service is active before backup
+      ansible.builtin.systemd:
+        name: "{{ oracle_service_name }}"
+        state: started
+      check_mode: true
+      register: ora_svc_check
+
+    - name: Assert Oracle service is active
+      ansible.builtin.assert:
+        that:
+          - ora_svc_check.status.ActiveState == "active"
+        fail_msg: "{{ oracle_service_name }} is not active; aborting RMAN backup."
+
+    - name: Resolve FRA mount point (/u03) from gathered facts
+      ansible.builtin.set_fact:
+        ora_fra_mount: >-
+          {{
+            ansible_facts['mounts']
+            | selectattr('mount', 'in', oracle_fra_mount)
+            | sort(attribute='mount')
+            | last
+          }}
+
+    - name: Calculate free space percentage on FRA mount
+      ansible.builtin.set_fact:
+        ora_fra_free_pct: "{{ ((ora_fra_mount.size_available / ora_fra_mount.size_total) * 100) | round(1) }}"
+
+    - name: Assert FRA volume has sufficient free space
+      ansible.builtin.assert:
+        that:
+          - (ora_fra_free_pct | float) >= oracle_backup_min_free_pct
+        fail_msg: "FRA mount {{ ora_fra_mount.mount }} only has {{ ora_fra_free_pct }}% free (minimum required: {{ oracle_backup_min_free_pct }}%)."
+        success_msg: "FRA mount {{ ora_fra_mount.mount }} verified ({{ ora_fra_free_pct }}% free)."
+
+    - name: Verify database is running in ARCHIVELOG mode before online RMAN backup
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+          SELECT log_mode FROM v$database;
+          EXIT;
+      changed_when: false
+      register: ora_log_mode
+
+    - name: Assert database is in ARCHIVELOG mode
+      ansible.builtin.assert:
+        that:
+          - "'ARCHIVELOG' in ora_log_mode.stdout"
+        fail_msg: "Database {{ oracle_sid }} is in {{ ora_log_mode.stdout | trim }} mode; online RMAN backup requires ARCHIVELOG mode."
+
+    - name: Run RMAN full compressed backup with archivelogs and retention cleanup
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - rman
+          - target
+          - /
+        stdin: |
+          CONFIGURE RETENTION POLICY TO RECOVERY WINDOW OF {{ oracle_backup_retention_days }} DAYS;
+          CONFIGURE CONTROLFILE AUTOBACKUP ON;
+          BACKUP AS COMPRESSED BACKUPSET DATABASE PLUS ARCHIVELOG DELETE INPUT;
+          CROSSCHECK BACKUP;
+          CROSSCHECK ARCHIVELOG ALL;
+          DELETE NOPROMPT EXPIRED BACKUP;
+          DELETE NOPROMPT OBSOLETE;
+          EXIT;
+      register: ora_rman_result
+      changed_when: "'Finished backup' in ora_rman_result.stdout"
+
+    - name: Query FRA space utilization after RMAN backup
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          SET HEADING OFF FEEDBACK OFF PAGESIZE 0
+          SELECT 'FRA_USED_PCT=' || ROUND((space_used - space_reclaimable) / space_limit * 100, 2) FROM v$recovery_file_dest;
+          EXIT;
+      changed_when: false
+      register: ora_fra_post
+
+    - name: Display Oracle Day-2 Backup Summary
+      ansible.builtin.debug:
+        msg:
+          - "Database: {{ oracle_sid }} (PDB: {{ oracle_pdb }})"
+          - "Retention Window: {{ oracle_backup_retention_days }} days"
+          - "Post-Backup FRA: {{ ora_fra_post.stdout | trim }}"
+          - "RMAN Status: Backup, crosscheck, and obsolete cleanup completed."
