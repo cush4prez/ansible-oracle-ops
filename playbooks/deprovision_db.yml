@@ -1,0 +1,66 @@
+---
+- name: Oracle 23ai Free Deprovision Schema (User)
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars_files:
+    - ../vars/oracle_defaults.yml
+
+  tasks:
+    - name: Assert explicit confirmation was provided before deprovisioning
+      ansible.builtin.assert:
+        that:
+          - confirm_drop | bool
+          - (ora_app_user | upper) not in ora_protected_users
+        fail_msg: >-
+          Safety check failed! Set confirm_drop=true and ensure {{ ora_app_user | upper }}
+          is not a protected Oracle account.
+
+    - name: Terminate active sessions and drop schema idempotently in PDB
+      become: true
+      become_user: oracle
+      environment: "{{ oracle_env }}"
+      ansible.builtin.command:
+        argv:
+          - sqlplus
+          - -s
+          - /
+          - as
+          - sysdba
+        stdin: |
+          WHENEVER SQLERROR EXIT SQL.SQLCODE
+          ALTER SESSION SET CONTAINER = {{ oracle_pdb }};
+          DECLARE
+            v_count NUMBER;
+          BEGIN
+            SELECT COUNT(*) INTO v_count
+            FROM dba_users
+            WHERE username = UPPER('{{ ora_app_user }}');
+
+            IF v_count > 0 THEN
+              FOR s IN (
+                SELECT sid, serial#
+                FROM v$session
+                WHERE username = UPPER('{{ ora_app_user }}')
+              ) LOOP
+                EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial# || ''' IMMEDIATE';
+              END LOOP;
+
+              EXECUTE IMMEDIATE 'DROP USER {{ ora_app_user }} CASCADE';
+              DBMS_OUTPUT.PUT_LINE('DROPPED=' || UPPER('{{ ora_app_user }}'));
+            ELSE
+              DBMS_OUTPUT.PUT_LINE('NOT_FOUND=' || UPPER('{{ ora_app_user }}'));
+            END IF;
+          END;
+          /
+          EXIT;
+      register: ora_drop_result
+      changed_when: "'DROPPED=' in ora_drop_result.stdout"
+
+    - name: Display deprovision summary
+      ansible.builtin.debug:
+        msg:
+          - "PDB: {{ oracle_pdb }}"
+          - "Target Schema: {{ ora_app_user | upper }}"
+          - "Result: {{ ora_drop_result.stdout_lines | map('trim') | select | list }}"

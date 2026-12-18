@@ -19,3 +19,21 @@ oracle_env:
   ORACLE_SID: "{{ oracle_sid }}"
   ORACLE_HOME: "{{ oracle_home }}"
   PATH: "{{ oracle_home }}/bin:/usr/local/bin:/bin:/usr/bin"
+
+# Provisioning settings
+ora_app_user: "APPUSER"
+ora_app_password: "ChangeMeInVault!"
+ora_app_tablespace: "USERS"
+create_sample_table: true
+
+# Deprovisioning defaults & guardrails
+confirm_drop: false
+
+ora_protected_users:
+  - SYS
+  - SYSTEM
+  - SYSAUX
+  - DBSNMP
+  - OUTLN
+  - XDB
+  - PDBADMIN
